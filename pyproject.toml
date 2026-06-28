@@ -1,0 +1,15 @@
+[project]
+name = "googlemapscraper"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi[standard]>=0.138.0",
+    "ollama>=0.6.2",
+    "playwright>=1.60.0",
+    "playwright-stealth>=2.0.3",
+    "pytest-playwright>=0.8.0",
+    "rich>=15.0.0",
+    "sqlalchemy>=2.0.51",
+]
