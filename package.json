@@ -1,0 +1,9 @@
+{
+    "name": "minerleads-scrapper",
+    "version": "0.1.0",
+    "scripts": {
+        "dev" : "uv run uvicorn main:app --reload --port 5000",
+        "build" : "uv sync",
+        "start": "uv run uvicorn main:app --host 0.0.0.0 --port 5000"
+    }
+}
