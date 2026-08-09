@@ -50,8 +50,9 @@ El servidor se levanta en `http://localhost:8000`.
    - `'place_found'` (por cada lugar) → guarda en tabla `places`
    - `'finish_search'` → marca `searches.running = False`
 5. Si ocurre un error durante el scraping, se captura con try/except y se publica `'finish_search'` con el campo `error` incluido.
-6. **GET /search/{operation}** → consulta estado (incluye `error` si ocurrió uno)
-7. **GET /places/{operation}** → obtiene lugares guardados
+6. Cada evento (`'init_search'`, `'place_found'`, `'finish_search'`) también se envía en tiempo real por **WebSocket** a los clientes conectados a `ws://localhost:8000/ws/{operation_id}`.
+7. **GET /search/{operation}** → consulta estado (incluye `error` si ocurrió uno)
+8. **GET /places/{operation}** → obtiene lugares guardados
 
 ### Estructura de Archivos Relevante
 
@@ -61,7 +62,8 @@ source/
 ├── api/
 │   ├── routes/
 │   │   ├── searchRoute.py           # Router /search
-│   │   └── placeRoute.py            # Router /places
+│   │   ├── placeRoute.py            # Router /places
+│   │   └── websocketRoute.py        # Router /ws (WebSocket)
 │   ├── controllers/
 │   │   ├── searchController.py      # Lógica de endpoints
 │   │   └── placeController.py
@@ -82,12 +84,14 @@ source/
 │   └── search.py                    # SearchRepository
 ├── listeners/
 │   ├── search.py                    # SearchInit + SearchFinish
-│   └── place.py                     # SaveInDB
+│   ├── place.py                     # SaveInDB
+│   └── websocket.py                 # WebSocketSearchInit + WebSocketPlaceFound + WebSocketSearchFinish
 ├── events/
 │   └── events.py                    # EventBus global + suscripciones
 ├── core/
 │   ├── eventListener.py             # EventBus + Listener abstracto
-│   └── repository.py                # Repository base
+│   ├── repository.py                # Repository base
+│   └── websocketManager.py          # WebSocketManager (cola + envío thread-safe)
 └── config/
     └── database.py                  # SQLAlchemy engine + init_db()
 ```
@@ -257,6 +261,102 @@ Devuelve todos los lugares guardados para una operación de búsqueda.
 
 ---
 
+### 4. WebSocket — Eventos en Tiempo Real
+
+**`ws://localhost:8000/ws/{operation}`**
+
+Conecta a un canal WebSocket para recibir eventos en tiempo real del scraping de una operación específica.
+
+#### Parámetros de Ruta
+
+| Parámetro | Tipo | Descripción |
+|-----------|------|-------------|
+| `operation` | `string` | El `operation_id` devuelto por POST /search |
+
+#### Eventos que recibe el cliente
+
+Cada vez que ocurre un evento durante el scraping, el servidor envía un mensaje JSON:
+
+**init_search — Búsqueda iniciada**
+```json
+{
+  "op": "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+  "running": true,
+  "message": "Búsqueda iniciada: sushi en Zapopan"
+}
+```
+
+**place_found — Se encontró un lugar**
+```json
+{
+  "op": "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+  "running": true,
+  "message": "Se encontró: Sushi Shop",
+  "place": {
+    "title": "Sushi Shop",
+    "stars": 4.5,
+    "reviews": 230,
+    "address": "Av. Patria 123, Zapopan",
+    "phone": "3312345678",
+    "website": "https://sushishop.com",
+    "lat": 20.716,
+    "lon": -103.392
+  }
+}
+```
+
+**finish_search — Búsqueda finalizada**
+```json
+{
+  "op": "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+  "running": false,
+  "message": "Búsqueda finalizada"
+}
+```
+
+**finish_search — Error durante el scraping**
+```json
+{
+  "op": "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+  "running": false,
+  "message": "Error: Message: no such element..."
+}
+```
+
+#### Notas para la IA
+
+- El cliente **solo recibe mensajes**; no necesita enviar nada (aunque debe mantener el WebSocket abierto enviando pings o simplemente sin cerrarlo).
+- Conectar el WebSocket **antes** o **después** de iniciar la búsqueda no importa: los eventos se envían solo a quienes estén conectados en ese momento.
+- Si el cliente se desconecta y reconecta, no se reenvían eventos pasados.
+
+#### Ejemplo cliente JavaScript
+
+```javascript
+const ws = new WebSocket("ws://localhost:8000/ws/a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6");
+ws.onmessage = (event) => {
+  const data = JSON.parse(event.data);
+  console.log(data.op, data.message);
+};
+ws.onclose = () => console.log("WebSocket cerrado");
+```
+
+#### Ejemplo cliente Python
+
+```python
+import asyncio
+import json
+
+async def listen(operation_id):
+    async with websockets.connect(f"ws://localhost:8000/ws/{operation_id}") as ws:
+        async for message in ws:
+            data = json.loads(message)
+            print(f"[{data['op']}] {data['message']}")
+
+asyncio.run(listen("a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"))
+```
+
+---
+
 ## 📊 Modelos de Datos
 
 ### SearchParams (Request Body)
@@ -369,11 +469,12 @@ scraper.saveToJson()  # -> places.json
 ```
 1. USER proporciona search + location
 2. IA hace POST /search → recibe operation_id
-3. IA hace GET /search/{operation} en loop hasta status="completed"
+3. IA abre WebSocket en ws://localhost:8000/ws/{operation} para recibir eventos en vivo
+4. IA hace GET /search/{operation} en loop hasta status="completed"
    (esperar ~2-3s entre intentos)
-4. Si error no es null → el scraping falló, informar al usuario y terminar
-5. IA hace GET /places/{operation} → obtiene los lugares
-6. IA procesa/analiza los datos según necesidad del usuario
+5. Si error no es null → el scraping falló, informar al usuario y terminar
+6. IA hace GET /places/{operation} → obtiene los lugares
+7. IA procesa/analiza los datos según necesidad del usuario
 ```
 
 ---
