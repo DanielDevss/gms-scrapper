@@ -16,7 +16,7 @@ def scrapePlaces (query: str, operation_id: str = None) -> List[Place]:
     try:
         with Stealth().use_sync(sync_playwright()) as p:
             places = []
-            browser = p.chromium.launch(headless=False)
+            browser = p.chromium.launch(headless=True)
             page = browser.new_page()
             page.goto("https://www.google.com/maps")
 

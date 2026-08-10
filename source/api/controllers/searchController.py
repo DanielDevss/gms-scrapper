@@ -4,10 +4,14 @@ from source.services.gms import scrapePlaces
 from source.repositories.search import SearchRepository
 import secrets
 
+# region get operation
+
 def find(operation: str):
+    print(f"Operacion: {operation}")
+
     repo = SearchRepository()
     search = repo.findByOperation(operation)
-    
+
     if search is None:
         return {"operation": operation, "status": "not_found"}
     return {
@@ -20,8 +24,11 @@ def find(operation: str):
         "updated_at": search.updated_at.isoformat() if search.updated_at else None,
     }
 
+# region busqueda
+
 def searching(body: SearchParams, background_tasks: BackgroundTasks):
     query = f"{body.search} en {body.location}"
+    print(f"Búsqueda: {query}")
     operation_id = secrets.token_hex(16)
     background_tasks.add_task(scrapePlaces, query, operation_id)
     return {"operation": operation_id}
